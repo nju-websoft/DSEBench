@@ -1,3 +1,4 @@
+set -euo pipefail
 OUTPUT_DIR=$1
 CONDENSER_MODEL_NAME=$2
 TRAIN_DIR=$3
@@ -8,12 +9,12 @@ MAX_LEN=$6
 
 EPOCH=3
 
-python -m tevatron.driver.train \
+python "$(dirname "$0")"/train.py \
   --output_dir "$OUTPUT_DIR" \
   --model_name_or_path "$CONDENSER_MODEL_NAME" \
-  --save_steps 20000 \
+  --seed 42 --save_strategy no --save_steps 20000 \
   --train_dir "$TRAIN_DIR" \
-  --fp16 \
+  --tokenizer_name bert-base-uncased --fp16 \
   --per_device_train_batch_size "$BATCH_SIZE" \
   --learning_rate "$LR" \
   --num_train_epochs "$EPOCH" \

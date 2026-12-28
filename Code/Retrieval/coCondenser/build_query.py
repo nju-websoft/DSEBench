@@ -31,7 +31,7 @@ def run():
     if args.merge_valid == 1:
         train_qrels.update(valid_qrels)
         valid_qrels = test_qrels
-    train_qrels = {k: v for k, v in train_qrels.items() if sum(v.values()) > 0}
+    train_qrels = {k: v for k, v in train_qrels.items() if any(score > 0 for score in v.values())}
 
     # build query
     save_to_query = os.path.join(args.save_to, 'query')

@@ -43,6 +43,7 @@ parser.add_argument('--n_sample', type=int, default=30)
 parser.add_argument('--depth', type=int, default=200)
 parser.add_argument('--shard_size', type=int, default=45000)
 
+parser.add_argument('--merge_valid', type=int, default=0)
 args = parser.parse_args()
 
 
@@ -52,15 +53,16 @@ def run():
 
     with open('dataset_info_encoded.json', 'r') as f:
         dataset_info_dict_encoded = json.load(f)
-    
+
     with open(os.path.join(args.qrels, 'train.json'), 'r') as f:
         train_qrels = json.load(f)
-    
+
     with open(os.path.join(args.qrels, 'valid.json'), 'r') as f:
         valid_qrels = json.load(f)
 
-    train_qrels.update(valid_qrels)
-    train_qrels = {k: v for k, v in train_qrels.items() if sum(v.values()) > 0}
+    if args.merge_valid:
+        train_qrels.update(valid_qrels)
+    train_qrels = {k: v for k, v in train_qrels.items() if any(score > 0 for score in v.values())}
 
     counter = 0
     shard_id = 0
@@ -71,7 +73,7 @@ def run():
     for query, relevant_docs, negative_samples in load_ranking(args.hn_file, train_qrels, args.n_sample, args.depth):
         train_example = {
             'query': query_info_dict_encoded[query],
-            'positives': [dataset_info_dict_encoded[p] for p in relevant_docs],
+            'positives': [dataset_info_dict_encoded[p] for p, score in relevant_docs.items() if score > 0],
             'negatives': [dataset_info_dict_encoded[n] for n in negative_samples][:args.n_sample],
         }
         counter += 1
@@ -83,7 +85,7 @@ def run():
             f = None
             shard_id += 1
             counter = 0
-        
+
     if f is not None:
         f.close()
 

@@ -7,6 +7,10 @@ As an extension, **Explainable DSE** further requires identifying, for each resu
 For further details, please refer to the accompanying paper.
 
 
+## coCondenser code update
+
+The [coCondenser training scripts](Code/Retrieval/README.md#cocondenser) now filter zero-score candidates out of the second-stage positives and isolate each fold's checkpoints and rankings. The rankings and scores in `Baselines/` still correspond to the earlier experiment. This code update leaves the dataset, splits and evaluation results unchanged.
+
 ## Datasets
 
 We reused the 46,615 datasets collected from NTCIR. The "datasets.json" file (available at [Zenodo](https://zenodo.org/records/13309568) provides the `id`, `title`, `description`, `tags`, `author`, and `summary` of each dataset in JSON format.
