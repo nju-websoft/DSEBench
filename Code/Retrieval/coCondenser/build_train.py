@@ -37,7 +37,7 @@ def run():
     if args.merge_valid == 1:
         train_qrels.update(valid_qrels)
         valid_qrels = test_qrels
-    train_qrels = {k: v for k, v in train_qrels.items() if sum(v.values()) > 0}
+    train_qrels = {k: v for k, v in train_qrels.items() if any(score > 0 for score in v.values())}
 
     # build train
     counter = 0
@@ -85,38 +85,6 @@ def run():
     if f is not None:
         f.close()
 
-    # # build query
-    # save_to_query = os.path.join(args.save_to, 'query')
-    # os.makedirs(save_to_query, exist_ok=True)
-
-    # f = open(os.path.join(save_to_query, f'train.query.json'), 'w')
-    # for query_id in train_qrels.keys():
-    #     encoded = {
-    #         'text_id': query_id,
-    #         'text': query_info_dict_encoded[query_id]
-    #     }
-    #     f.write(json.dumps(encoded) + '\n')
-    # f.close()
-
-    # f = open(os.path.join(save_to_query, f'dev.query.json'), 'w')
-    # for query_id in valid_qrels.keys():
-    #     encoded = {
-    #         'text_id': query_id,
-    #         'text': query_info_dict_encoded[query_id]
-    #     }
-    #     f.write(json.dumps(encoded) + '\n')
-    # f.close()
-
-    # f = open(os.path.join(save_to_query, f'test.query.json'), 'w')
-    # for query_id in test_qrels.keys():
-    #     encoded = {
-    #         'text_id': query_id,
-    #         'text': query_info_dict_encoded[query_id]
-    #     }
-    #     f.write(json.dumps(encoded) + '\n')
-    # f.close()
-
 
 if __name__ == "__main__":
     run()
-

@@ -68,32 +68,41 @@ This file contains information about each dataset. The format should be:
 
 ### coCondenser
 
-The coCondenser model is implemented using [Tevatron](https://github.com/texttron/tevatron/tree/tevatron-v1). Follow the steps below to install and run it:
+Use a single CUDA GPU and Python 3.9. The rerun used PyTorch 2.3.1, Transformers 4.42.3, Datasets 2.20.0, Accelerate 0.32.1, FAISS 1.8.0 and pytrec-eval-terrier 0.5.6. Install [Tevatron](https://github.com/texttron/tevatron) from the revision used for the rerun in the active environment.
 
-1. Install Tevatron with pip:
 ```bash
-git clone -b tevatron-v1 https://github.com/texttron/tevatron
-cd tevatron
-pip install --editable .
+git clone https://github.com/texttron/tevatron
+git -C tevatron checkout 2e5d00ee21d5a7db0bd2ea1463c9150a572106d4
+python -m pip install -e ./tevatron
 ```
 
-2. Run the training command for coCondenser:
-```bash
-bash pipeline.sh ./bert ./encoding fold_0 1e-5 8 0 20 
+For local JSON files, the rerun omitted the `use_auth_token=True` argument in all three `load_dataset` calls in Tevatron's `src/tevatron/datasets/dataset.py`. Apply that change in the checkout. The included `train.py` adapts the Tevatron training driver for a single GPU with gradient checkpointing.
 
+#### Prepare inputs
+
+Use a separate input directory. Convert each official split in `Data/Splits` to the nested JSON format above, keyed by case ID and candidate dataset ID. Use `query_rel * target_sim` as the score, including zeros. Map the five folds to `fold_0` through `fold_4` and the annotator split to `fold_100`. Each folder needs `train.json`, `valid.json` and `test.json`.
+
+For this retriever, supply two JSON **arrays** of objects with string `id` and `content` fields. Join fields with ` [SEP] ` once, in the order title, description, tags, author and summary.
+
+- `dataset_corpus_info.json` contains all 46,615 dataset IDs and their joined fields.
+- `fold_100/query_info_all.json` contains the case IDs from both splits. Prefix the target dataset fields with the keyword query and the same separator.
+
+From the DSEBench repository root, set the two absolute paths and run the following commands. Skip corpus preparation if the input directory already contains the matching `query_info_encoded.json`, `dataset_info_encoded.json` and `bert/corpus/split*.json` files.
+
+```bash
+scripts="$PWD/Code/Retrieval/coCondenser"
+input=/path/to/prepared-input
+output=/path/to/new-run
+(cd "$input" && python "$scripts/build_corpus.py" --tokenizer_name bert-base-uncased --truncate 512 --save_to bert)
+bash "$scripts/run.sh" smoke "$input" "$output"
+bash "$scripts/run.sh" full "$input" "$output"
 ```
 
-Parameters:
+The smoke run checks both training stages on a small sample. The full run checks the input IDs, searches learning rates 5e-6 and 1e-5 with batch sizes 8 and 16, and selects by mean validation NDCG@10. The five folds share one choice based on all validation cases. The annotator split is tuned separately. Both selected 1e-5 and batch size 8 in the rerun.
 
-- `Directory`: Where the processed data is stored.
-- `Embedding Directory`: Where the embedded data is stored.
-- `Data Folder Directory`: The directory containing the data files.
-- `Learning Rate`: The learning rate for training (e.g., 1e-5).
-- `Batch Size`: The batch size for training (e.g., 8).
-- `Merge Training & Validation Sets`: Whether to merge the training and validation sets (e.g., 0 for no).
-- `Top_k Search Results`: Number of top search results to keep (e.g., 20).
+Each stage starts from `Luyu/co-condenser-marco-retriever` with seed 42, 512-token inputs, fp16 and three epochs. Stage one supplies the model for mining hard negatives. Stage two reads both training files and uses only positive-score candidates as positives. Final training combines train and validation cases before testing. Evaluation keeps the target dataset in the ranking and averages metrics over 141 test cases.
 
-The final results will be stored in the `dev.rank.tsv`.
+The output directory contains `grid/`, `final/fold_*/`, validation scores, selected parameters, test metrics and top-20 rankings. The driver checks model hashes and keeps fold-specific vectors separate. Repeat the full command to resume an interrupted run with the same inputs and settings. Use a fresh output directory when changing inputs, code or settings. For the pretrained baseline alone, run `bash "$scripts/run.sh" without_ft "$input" "$output"`.
 
 ### ColBERTv2
 
@@ -135,7 +144,7 @@ bash pipeline.sh ./bert ./encoding fold_0 1e-5 8 0 20
 
 ```
 
-The parameters for training in DPR are the same as those used in coCondenser.
+The DPR pipeline arguments are the processed data directory, embedding directory, fold directory, learning rate, batch size, merge flag (0 or 1) and retrieval depth.
 
 
 ## Relevance Feedback Methods

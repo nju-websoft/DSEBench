@@ -1,183 +1,133 @@
-from argparse import ArgumentParser
-import subprocess
-import json
 import os
-import pytrec_eval
-import numpy as np
-from itertools import product
-import logging
-import shutil
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+scripts = Path(__file__).resolve().parent
+root = Path.cwd()
+source = Path(os.environ['COCONDENSER_INPUT'])
 
 
-logging.basicConfig(level=logging.DEBUG, format='%(asctime)s - %(levelname)s - %(message)s')
-
-parser = ArgumentParser()
-parser.add_argument('--pipeline', required=True)
-parser.add_argument('--model_src', required=True)
-parser.add_argument('--model_dest', required=True)
-parser.add_argument('--top_k', type=int, default=10)
-parser.add_argument('--fold_start', type=int, default=0)
-parser.add_argument('--fold_end', type=int, default=5)
-parser.add_argument('--batch_size', type=int, default=16)
-parser.add_argument('--learning_rate', type=float, default=5e-6)
-parser.add_argument('--mode', choices=['grid_search', 'train', 'without_ft'])
-args = parser.parse_args()
-
-
-def grid_search(fold_start=0, fold_end=5):
-    data_save_to = './bert'
-    encoding_save_to = './encoding'
-    merge_valid = 0
-    top_k = 10
-
-    param_combinations = list(product(*[
-        [5e-6, 1e-5], # learning rate
-        [8, 16], # batch_size
-    ]))
-    param_names = ['learning rate', 'batch size']
-
-    best_params = None
-    best_score = -np.inf
-
-    for params in param_combinations:
-        learning_rate, batch_size = params
-        scores = []
-        for fold in range(fold_start, fold_end):
-            qrels_dir = f'fold_{fold}'
-            result = subprocess.run(['bash', args.pipeline, data_save_to, encoding_save_to, qrels_dir, str(learning_rate), str(batch_size), str(merge_valid), str(top_k)], capture_output=True, text=True)
-
-            with open(os.path.join(qrels_dir, 'valid.json'), 'r') as f:
-                qrels = json.load(f)
-            
-            run_dict = {}
-            with open('dev.rank.tsv', 'r') as f:
-                for line in f:
-                    if line:
-                        query_id, dataset_id, score = line.strip().split()
-                        if query_id not in run_dict:
-                            run_dict[query_id] = {}
-                        run_dict[query_id][dataset_id] = float(score)
-            metric = 'ndcg_cut_10'
-            evaluator = pytrec_eval.RelevanceEvaluator(qrels, [metric])
-            eval_result = evaluator.evaluate(run_dict)
-            scores += [x[metric] for x in eval_result.values()]
-
-        mean_score = np.mean(scores)
-        with open('grid_search_metric.txt', 'a') as outfile:
-            outfile.write(f'{params}\t{mean_score:4f}\n')
-        print(f'params: {params}, mean NDCG@10: {np.mean(scores)}')
-        if mean_score > best_score:
-            best_score = mean_score
-            best_params = dict(zip(param_names, params))
-    
-    print(f"best params: {best_params}")
-    print(f"best avg NDCG@10: {best_score}")
-
-
-def train(learning_rate, batch_size, fold_start=0, fold_end=5):
-    data_save_to = './bert'
-    encoding_save_to = './encoding'
-    merge_valid = 1
-    top_k = 20
-
-    metrics = ['map_cut_5', 'ndcg_cut_5', 'P_5', 'recall_5', 'map_cut_10', 'ndcg_cut_10', 'P_10', 'recall_10']
-    eval_results = {}
-    for fold in range(fold_start, fold_end):
-        qrels_dir = f'fold_{fold}'
-        result = subprocess.run(['bash', args.pipeline, data_save_to, encoding_save_to, qrels_dir, str(learning_rate), str(batch_size), str(merge_valid), str(top_k)], capture_output=True, text=True)
-        # print(result)
-
-        # save checkpoint
-        src_dir = args.model_src
-        dest_dir = os.path.join(args.model_dest, f'fold_{fold}')
-        os.makedirs(dest_dir, exist_ok=True)
-
-        for item in os.listdir(src_dir):
-            s = os.path.join(src_dir, item)
-            d = os.path.join(dest_dir, item)
-            if os.path.isfile(s):
-                shutil.copy2(s, d)
-
-        with open(os.path.join(qrels_dir, 'test.json'), 'r') as f:
-            qrels = json.load(f)
-        
-        run_dict = {}
-        with open('dev.rank.tsv', 'r') as f:
-            for line in f:
-                if line:
-                    query_id, dataset_id, score = line.strip().split()
-                    if query_id not in run_dict:
-                        run_dict[query_id] = {}
-                    run_dict[query_id][dataset_id] = float(score)
-
-        with open(os.path.join(qrels_dir, 'search_result.json'), 'w') as f:
-            json.dump(run_dict, f)
-        evaluator = pytrec_eval.RelevanceEvaluator(qrels, metrics)
-        eval_result = evaluator.evaluate(run_dict)
-        eval_results.update(eval_result)
-    
-    results = {}
-    for metric in metrics:
-        results[metric] = sum([x[metric] for x in eval_results.values()]) / len(eval_results)
-    for metric in metrics:
-        print(f'{metric}: {results[metric]:.4f}', end='\t')
-    print()
-
-
-def search_without_fine_tuning():
-    data_save_to = './bert'
-    qrels_dir = 'fold_100'
-    encoding_save_to = './encoding'
-    if 'dpr' in args.pipeline:
-        model_name = '../tevatron/tevatron/examples/dpr/model_nq'
-        save_file_name = qrels_dir + '_dpr_without_ft.json'
+def run(folder, fold, lr, batch, merge, smoke=False):
+    qrels = source / f'fold_{fold}'
+    if not smoke and (folder / 'complete').exists():
+        return evaluate(folder, qrels, merge)
+    if folder.exists():
+        from datetime import datetime
+        folder.rename(folder.with_name(folder.name + '.failed-' + datetime.now().strftime('%Y%m%d-%H%M%S')))
+    folder.mkdir(parents=True)
+    for name in ['query_info_encoded.json', 'dataset_info_encoded.json']:
+        (folder / name).symlink_to(source / name)
+    if smoke:
+        qrels = folder / 'sample'
+        qrels.mkdir()
+        for split, size in [('train', 16), ('valid', 4), ('test', 4)]:
+            data = json.loads((source / 'fold_0' / f'{split}.json').read_text())
+            sample = dict(list((q, docs) for q, docs in data.items() if any(docs.values()))[:size])
+            (qrels / f'{split}.json').write_text(json.dumps(sample))
+        corpus = folder / 'bert/corpus'
+        corpus.mkdir(parents=True)
+        with open(source / 'bert/corpus/split00.json') as src, open(corpus / 'split00.json', 'w') as dst:
+            for _ in range(1200):
+                dst.write(next(src))
     else:
-        model_name = 'Luyu/co-condenser-marco-retriever'
-        save_file_name = qrels_dir + '_coCondenser_without_ft.json'
+        (folder / 'bert').mkdir()
+        (folder / 'bert/corpus').symlink_to(source / 'bert/corpus')
+    args = ['bash', str(scripts / 'pipeline.sh'), 'bert', 'encoding', str(qrels),
+            str(lr), str(batch), str(merge), '20' if merge else '10']
+    print(folder, args)
+    if not smoke:
+        initial = folder / 'encoding/initial'
+        initial.mkdir(parents=True)
+        shared = root / 'initial_corpus'
+        if (shared / 'SHA256SUMS').exists():
+            subprocess.run(['sha256sum', '-c', 'SHA256SUMS'], cwd=shared, check=True)
+            (initial / 'corpus').symlink_to(shared)
+    with open(folder / 'run.log', 'w') as log:
+        subprocess.run(args, cwd=folder, stdout=log, stderr=subprocess.STDOUT, check=True)
 
-    top_k = 20
 
-    result = subprocess.run(['bash', 'encode_and_index_search_without_ft.sh', data_save_to, qrels_dir, encoding_save_to, model_name, str(top_k)], capture_output=True, text=True)
+    if not smoke and not shared.exists():
+        import shutil
+        shutil.copytree(initial / 'corpus', shared)
+        with open(shared / 'SHA256SUMS', 'w') as f:
+            subprocess.run(['sha256sum', *(p.name for p in sorted(shared.glob('split*.pt')))], cwd=shared, stdout=f, check=True)
+    result = evaluate(folder, qrels, merge)
+    (folder / 'complete').touch()
+    return result
 
-    with open(os.path.join(qrels_dir, 'test.json'), 'r') as f:
-        qrels = json.load(f)
-    run_dict = {}
 
-    metrics = ['map_cut_5', 'ndcg_cut_5', 'P_5', 'recall_5', 'map_cut_10', 'ndcg_cut_10', 'P_10', 'recall_10']
-    eval_results = {}
+def save(path, data):
+    path.write_text(json.dumps(data, indent=2))
 
-    with open('test.rank.tsv', 'r') as f:
+
+def mean(scores):
+    return {m: sum(row[m] for row in scores.values()) / len(scores)
+            for m in next(iter(scores.values()))}
+
+
+def evaluate(folder, qrels, merge, filename='dev.rank.tsv'):
+    import pytrec_eval
+    truth = json.loads((qrels / ('test.json' if merge else 'valid.json')).read_text())
+    ranks = {}
+    with open(folder / filename) as f:
         for line in f:
-            if line:
-                query_id, dataset_id, score = line.strip().split()
-                if query_id not in run_dict:
-                    run_dict[query_id] = {}
-                run_dict[query_id][dataset_id] = float(score)
-    with open(os.path.join('results', save_file_name), 'w') as f:
-        json.dump(run_dict, f)
-
-    evaluator = pytrec_eval.RelevanceEvaluator(qrels, metrics)
-    eval_result = evaluator.evaluate(run_dict)
-    eval_results.update(eval_result)
-
-    results = {}
-    for metric in metrics:
-        results[metric] = sum([x[metric] for x in eval_results.values()]) / len(eval_results)
-    for metric in metrics:
-        print(f'{metric}: {results[metric]:.4f}', end='\t')
-    print()
+            q, doc, score = line.split()
+            ranks.setdefault(q, {})[doc] = float(score)
+    assert ranks.keys() == truth.keys()
+    assert all(len(docs) == (20 if merge else 10) for docs in ranks.values())
+    metrics = [f'{metric}_{k}' for k in (5, 10) for metric in ('map_cut', 'ndcg_cut', 'recall')]
+    scores = pytrec_eval.RelevanceEvaluator(truth, metrics if merge else ['ndcg_cut_10']).evaluate(ranks)
+    assert scores.keys() == truth.keys()
+    save(folder / 'metrics.json', mean(scores))
+    save(folder / 'per_case.json', scores)
+    print(folder, len(scores), mean(scores))
+    return ranks, scores
 
 
-if __name__ == "__main__":
-    fold_start, fold_end = args.fold_start, args.fold_end
+def experiment():
+    from itertools import product
+    for group, folds in [('5_fold', range(5)), ('annotators', [100])]:
+        results = []
+        for lr, batch in product([5e-6, 1e-5], [8, 16]):
+            scores = []
+            for fold in folds:
+                folder = root / 'grid' / group / f'lr{lr}_bs{batch}' / f'fold_{fold}'
+                _, values = run(folder, fold, lr, batch, 0)
+                scores.extend(row['ndcg_cut_10'] for row in values.values())
+            results.append(dict(lr=lr, batch=batch, cases=len(scores), ndcg_cut_10=sum(scores)/len(scores)))
+            save(root / f'{group}_validation.json', results)
+        best = max(results, key=lambda row: row['ndcg_cut_10'])
+        save(root / f'{group}_best.json', best)
+        print(group, 'selected', best)
+        combined, scores = {}, {}
+        for fold in folds:
+            folder = root / 'final' / f'fold_{fold}'
+            ranks, values = run(folder, fold, best['lr'], best['batch'], 1)
+            assert not combined.keys() & ranks.keys()
+            combined.update(ranks)
+            scores.update(values)
+        assert len(combined) == len(scores) == 141
+        save(root / f'coCondenser_{group}_results.json', combined)
+        save(root / f'{group}_metrics.json', mean(scores))
+        print(group, mean(scores))
 
-    if args.mode == 'grid_search':
-        print(f'grid_search {fold_start}-{fold_end}')
-        grid_search(fold_start, fold_end)
-    elif args.mode == 'train':
-        learning_rate, batch_size = args.learning_rate, args.batch_size
-        print(f'train {fold_start}-{fold_end}: {learning_rate}, {batch_size}')
-        train(learning_rate, batch_size, fold_start, fold_end)
-    elif args.mode == 'without_ft':
-        search_without_fine_tuning()
-    
+
+if __name__ == '__main__':
+    if sys.argv[1] == 'smoke':
+        run(root / 'smoke', 0, 5e-6, 16, 1, True)
+    elif sys.argv[1] == 'without_ft':
+        folder = root / 'without_ft'
+        folder.mkdir()
+        (folder / 'query_info_encoded.json').symlink_to(source / 'query_info_encoded.json')
+        (folder / 'bert').mkdir()
+        (folder / 'bert/corpus').symlink_to(source / 'bert/corpus')
+        qrels = source / 'fold_100'
+        subprocess.run(['bash', str(scripts / 'encode_and_index_search_without_ft.sh'),
+                        'bert', str(qrels), 'encoding', 'Luyu/co-condenser-marco-retriever', '20'],
+                       cwd=folder, check=True)
+        ranks, _ = evaluate(folder, qrels, True, 'test.rank.tsv')
+        save(root / 'coCondenser_without_ft_result.json', ranks)
+    elif sys.argv[1] == 'full':
+        experiment()
