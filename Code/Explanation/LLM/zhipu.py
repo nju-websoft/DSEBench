@@ -65,16 +65,18 @@ def compose_prompt(annotation_file, dataset_info_path, queries_path, _id, mode):
 def llm_explain(output_file, model_name, rel_type, annotation_file, dataset_info_path, queries_path):
     results = []
     all_tokens = 0
-    for _id in tqdm(range(1, 7416)):
-        rel_info = get_rel_info_by_id(annotation_file, _id-1)
-        query, input_id, candidate_id = get_query_dataset_by_id(annotation_file, queries_path, _id-1)
+    with open(annotation_file) as f:
+        num_records = len(json.load(f))
+    for index in tqdm(range(num_records)):
+        rel_info = get_rel_info_by_id(annotation_file, index)
+        query, input_id, candidate_id = get_query_dataset_by_id(annotation_file, queries_path, index)
         ind = 500
         if rel_type == 'qexp':
             ind = 0
         elif rel_type == 'dexp':
             ind = 2
         if rel_info[ind] != '0':
-            prompt = compose_prompt(annotation_file, dataset_info_path, queries_path, _id, mode)
+            prompt = compose_prompt(annotation_file, dataset_info_path, queries_path, index, mode)
             all_tokens += len(prompt.split())/2*3
             msg = zhipu_response(prompt, model_name)
             data = process_response(msg)
@@ -85,7 +87,7 @@ def llm_explain(output_file, model_name, rel_type, annotation_file, dataset_info
                     explain[f] = 1
                 else:
                     explain[f] = 0
-            results.append({'id': _id, "query": query, "input_id": input_id,
+            results.append({'id': index + 1, "query": query, "input_id": input_id,
                             'candidate_id': candidate_id, 'explanation': explain})
 
     with open(output_file, 'w') as f:
